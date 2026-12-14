@@ -53,6 +53,16 @@ def extract_signature_from_stdin() -> str:
     return ""
 
 
+def extract_frontend_id_from_stdin() -> str:
+    try:
+        data = json.load(sys.stdin)
+    except Exception:
+        return ""
+
+    question = ((data.get("data") or {}).get("question") or {})
+    return question.get("questionFrontendId") or ""
+
+
 def extract_metadata(signature: str) -> dict[str, str]:
     signature = signature.strip()
     match = re.match(
@@ -175,6 +185,10 @@ def main() -> int:
 
     if command == "signature":
         print(extract_signature_from_stdin())
+        return 0
+
+    if command == "frontend-id":
+        print(extract_frontend_id_from_stdin())
         return 0
 
     if command == "metadata":

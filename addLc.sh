@@ -1,17 +1,5 @@
 #!/bin/bash
 
-# Check if arguments are provided
-if [ $# -lt 2 ]; then
-    echo "Usage: ./addLc.sh <ID> <FunctionName> [LeetCodeProblemUrl]"
-    echo "   or: ./addLc.sh <ID> <LeetCodeProblemUrl>"
-    echo "Example: ./addLc.sh 1 TwoSum https://leetcode.com/problems/two-sum/"
-    echo "Example: ./addLc.sh 1 https://leetcode.com/problems/two-sum/"
-    exit 1
-fi
-
-ID=$1
-ARG2=$2
-ARG3=$3
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PARSER_SCRIPT="$SCRIPT_DIR/scripts/extract_lc_csharp_signature.py"
 PAYLOAD_VALIDATOR_SCRIPT="$SCRIPT_DIR/scripts/validate_lc_graphql_payload.py"
@@ -34,20 +22,41 @@ slug_to_pascal_case() {
     }'
 }
 
-if [[ "$ARG2" =~ ^https?://(www\.)?leetcode\.com/problems/[A-Za-z0-9-]+([/?#].*)?$ ]]; then
+is_leetcode_url() {
+    [[ "$1" =~ ^https?://(www\.)?leetcode\.com/problems/[A-Za-z0-9-]+([/?#].*)?$ ]]
+}
+
+# Check if arguments are provided
+if [ $# -eq 1 ] && is_leetcode_url "$1"; then
+    ID=""
     NAME=""
-    LEETCODE_URL="$ARG2"
+    LEETCODE_URL="$1"
+elif [ $# -ge 2 ]; then
+    ID=$1
+    ARG2=$2
+    ARG3=$3
+    if is_leetcode_url "$ARG2"; then
+        NAME=""
+        LEETCODE_URL="$ARG2"
+    else
+        NAME="$ARG2"
+        LEETCODE_URL="$ARG3"
+    fi
 else
-    NAME="$ARG2"
-    LEETCODE_URL="$ARG3"
+    echo "Usage: ./addLc.sh <LeetCodeProblemUrl>"
+    echo "   or: ./addLc.sh <ID> <FunctionName> [LeetCodeProblemUrl]"
+    echo "   or: ./addLc.sh <ID> <LeetCodeProblemUrl>"
+    echo "Example: ./addLc.sh https://leetcode.com/problems/two-sum/"
+    echo "Example: ./addLc.sh 1 TwoSum https://leetcode.com/problems/two-sum/"
+    echo "Example: ./addLc.sh 1 https://leetcode.com/problems/two-sum/"
+    exit 1
 fi
 
-fetch_signature_from_leetcode() {
+fetch_question_payload_from_leetcode() {
     local problem_url="$1"
     local slug
     local payload
     local response
-    local signature
 
     if [ -z "$problem_url" ]; then
         return 0
@@ -79,7 +88,7 @@ fetch_signature_from_leetcode() {
         return 1
     fi
 
-    payload=$(printf '{"query":"query questionData($titleSlug: String!) { question(titleSlug: $titleSlug) { codeSnippets { langSlug code } } }","variables":{"titleSlug":"%s"}}' "$slug")
+    payload=$(printf '{"query":"query questionData($titleSlug: String!) { question(titleSlug: $titleSlug) { questionFrontendId codeSnippets { langSlug code } } }","variables":{"titleSlug":"%s"}}' "$slug")
     response=$(curl -sS "https://leetcode.com/graphql" \
         -H "Content-Type: application/json" \
         -H "Referer: https://leetcode.com/problems/$slug/" \
@@ -93,13 +102,25 @@ fetch_signature_from_leetcode() {
         return 1
     fi
 
+    printf "%s" "$response"
+}
+
+extract_signature_from_payload() {
+    local response="$1"
+    local signature
+
     signature=$(printf "%s" "$response" | python3 "$PARSER_SCRIPT" signature)
     if [ -z "$signature" ]; then
-        echo "Error: Could not extract C# signature from LeetCode payload for slug '$slug'." >&2
+        echo "Error: Could not extract C# signature from LeetCode payload." >&2
         return 1
     fi
 
     printf "%s" "$signature"
+}
+
+extract_frontend_id_from_payload() {
+    local response="$1"
+    printf "%s" "$response" | python3 "$PARSER_SCRIPT" frontend-id
 }
 
 extract_test_metadata_from_signature() {
@@ -121,6 +142,38 @@ build_data_rows() {
     python3 "$PARSER_SCRIPT" data-rows "$theory_types"
 }
 
+LC_SIGNATURE=""
+
+if [ -n "$LEETCODE_URL" ]; then
+    if ! LC_RESPONSE=$(fetch_question_payload_from_leetcode "$LEETCODE_URL"); then
+        echo "Error: Aborting file generation due to invalid LeetCode payload." >&2
+        exit 1
+    fi
+
+    if ! LC_SIGNATURE=$(extract_signature_from_payload "$LC_RESPONSE"); then
+        echo "Error: Aborting file generation due to invalid LeetCode payload." >&2
+        exit 1
+    fi
+
+    if [ -z "$ID" ]; then
+        ID=$(extract_frontend_id_from_payload "$LC_RESPONSE")
+        if [ -z "$ID" ]; then
+            echo "Error: Could not extract LeetCode problem ID from URL: $LEETCODE_URL" >&2
+            exit 1
+        fi
+        if ! [[ "$ID" =~ ^[0-9]+$ ]]; then
+            echo "Error: LeetCode problem ID '$ID' is not a valid number." >&2
+            exit 1
+        fi
+        echo "Info: Using problem ID '$ID' derived from LeetCode URL."
+    fi
+fi
+
+if [ -z "$ID" ]; then
+    echo "Error: Problem ID is required. Provide it explicitly or pass a valid LeetCode URL." >&2
+    exit 1
+fi
+
 # Define paths
 SRC_DIR="src/LeetCode.Library/Algorithms"
 TEST_DIR="tests/LeetCode.Tests"
@@ -133,14 +186,6 @@ mkdir -p "$TEST_DIR"
 # File names
 ALGO_FILE="$SRC_DIR/Lc$ID.cs"
 TEST_FILE="$TEST_DIR/Lc${ID}Tests.cs"
-LC_SIGNATURE=""
-
-if [ -n "$LEETCODE_URL" ]; then
-    if ! LC_SIGNATURE=$(fetch_signature_from_leetcode "$LEETCODE_URL"); then
-        echo "Error: Aborting file generation due to invalid LeetCode payload." >&2
-        exit 1
-    fi
-fi
 RETURN_TYPE="int"
 METHOD_ARGS=""
 TEST_PARAMS="int expected"
